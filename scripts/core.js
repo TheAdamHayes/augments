@@ -197,10 +197,54 @@ export function isAugment(item) {
 /*  Sockets                                     */
 /* -------------------------------------------- */
 
-/** Base sockets earned from character level. */
+/* -------------------------------------------- */
+/*  Creatures (NPCs)                            */
+/* -------------------------------------------- */
+
+/** Most sockets the GM can give a creature. */
+export const MAX_CREATURE_SOCKETS = 20;
+
+/** NPCs can have augments too. Their sockets are set by the GM, not by level, and never lock. */
+export function isCreature(actor) {
+  return actor?.documentName === "Actor" && actor.type === "npc";
+}
+
+/** Actors that get the Augments tab: player characters and NPCs. */
+export function supportsAugments(actor) {
+  return actor?.documentName === "Actor" && (actor.type === "character" || actor.type === "npc");
+}
+
+/** The number of sockets the GM gave this creature. */
+export function creatureSockets(actor) {
+  const n = Math.floor(Number(actor?.flags?.[MODULE_ID]?.creatureSockets) || 0);
+  return Math.max(0, Math.min(MAX_CREATURE_SOCKETS, n));
+}
+
+/**
+ * GM: set how many sockets a creature has. Taking sockets away moves the augments in them into
+ * the creature's storage (they stay on it, switched off), so nothing is lost.
+ */
+export async function setCreatureSockets(actor, count) {
+  if (!game.user.isGM) return warn("Only the GM can change a creature's augment sockets.");
+  if (!isCreature(actor)) return;
+  const n = Math.max(0, Math.min(MAX_CREATURE_SOCKETS, Math.floor(Number(count) || 0)));
+  if (n === creatureSockets(actor)) return;
+  await actor.update({ [`flags.${MODULE_ID}.creatureSockets`]: n });
+  // Sockets past the new count: empty them.
+  const layout = getSlotLayout(actor);
+  const freed = layout.filter(s => s.overflow && s.itemId).map(s => actor.items.get(s.itemId)).filter(Boolean);
+  if (!freed.length) return;
+  for (const s of layout) if (s.overflow) s.itemId = null;
+  await writeLayout(actor, layout);
+  for (const item of freed) await releaseAugment(actor, item);
+  ui.notifications.info(`${actor.name}: ${freed.map(i => i.name).join(", ")} moved out of the removed socket${freed.length === 1 ? "" : "s"} into storage.`);
+}
+
+/** Base sockets: earned from character level, or set by the GM for a creature. */
 export function getSlotCount(actor) {
   // The audit's test bench has a socket for every test copy, whatever its level.
   if (actor?.flags?.[MODULE_ID]?.bench) return getSlots(actor).length;
+  if (isCreature(actor)) return creatureSockets(actor);
   const level = Number(actor?.system?.details?.level ?? 0);
   const first = Number(game.settings.get(MODULE_ID, "firstSlotLevel")) || 2;
   const interval = Math.max(1, Number(game.settings.get(MODULE_ID, "slotInterval")) || 3);
@@ -303,13 +347,14 @@ export function equippedBy(item) {
 }
 
 export function isLocked(actor) {
-  if (!game.settings.get(MODULE_ID, "requireLongRest")) return false;
+  if (!game.settings.get(MODULE_ID, "requireLongRest") || isCreature(actor)) return false;
   return actor?.flags?.[MODULE_ID]?.locked === true;
 }
 
 export function canEdit(actor, user = game.user) {
   if (!actor) return false;
   if (user.isGM) return true;
+  if (isCreature(actor)) return false; // creatures' augments are the GM's to set
   return actor.testUserPermission(user, "OWNER") && !isLocked(actor);
 }
 
@@ -585,14 +630,20 @@ export function getEffectText(item) {
 
 function warn(msg) { ui.notifications.warn(msg); }
 
+/** Why this user can't change this actor's augments. */
+export function lockedMessage(actor) {
+  if (isLocked(actor)) return `${actor.name}'s augments are locked until the next long rest.`;
+  return `You can't change ${actor.name}'s augments.`;
+}
+
 export async function equipAugment(actor, slotKey, item) {
   try {
-    if (!canEdit(actor)) return warn(`${actor.name}'s augments are locked until the next long rest.`);
+    if (!canEdit(actor)) return warn(lockedMessage(actor));
     if (!isAugment(item)) return warn(`${item.name} isn't an augment.`);
     const key = normalizeKey(slotKey);
     const layout = getSlotLayout(actor);
     const target = layout.find(s => s.key === key);
-    if (!target || target.overflow) return warn("That socket isn't open at this level.");
+    if (!target || target.overflow) return warn(isCreature(actor) ? "That socket isn't open. Add a socket first." : "That socket isn't open at this level.");
     if (!slotAccepts(target, item)) {
       return warn(`That socket only holds ${slotCapLabel(target)} augments.`);
     }
@@ -646,7 +697,7 @@ export async function releaseAugment(actor, item) {
 
 export async function unequipAugment(actor, slotKey) {
   try {
-    if (!canEdit(actor)) return warn(`${actor.name}'s augments are locked until the next long rest.`);
+    if (!canEdit(actor)) return warn(lockedMessage(actor));
     const key = normalizeKey(slotKey);
     const layout = getSlotLayout(actor);
     const slot = layout.find(s => s.key === key);
@@ -737,7 +788,7 @@ async function performTransfer(itemUuid, target) {
   if (!item) throw new Error("That augment is no longer available.");
   if (!isAugment(item)) throw new Error(`${item.name} isn't an augment.`);
   if (item.parent === target) return item.id;
-  if (item.parent && !getSourceActors(target).includes(item.parent)) throw new Error("That augment isn't in the party pool.");
+  if (item.parent && !isCreature(target) && !getSourceActors(target).includes(item.parent)) throw new Error("That augment isn't in the party pool.");
   const current = equippedBy(item);
   if (current) throw new Error(`${item.name} is already equipped by ${current.name}.`);
 
@@ -749,7 +800,9 @@ async function performTransfer(itemUuid, target) {
 
   // The equip that follows switches it on; skip the automatic "store while unsocketed" step.
   const [created] = await target.createEmbeddedDocuments("Item", [data], { augmentsSkipSync: true });
-  if (item.parent) await item.delete();
+  // A creature gets its own copy: the GM giving a monster an augment never takes it from a player
+  // (or another creature). Between party members the augment moves, as before.
+  if (item.parent && !isCreature(target)) await item.delete();
   return created.id;
 }
 
@@ -784,6 +837,7 @@ export function handleSocket(msg) {
         const user = game.users.get(msg.userId);
         const target = await fromUuid(msg.targetUuid);
         if (!user || !target?.testUserPermission(user, "OWNER")) throw new Error("You don't own that character.");
+        if (!user.isGM && isCreature(target)) throw new Error("Only the GM can give creatures augments.");
         if (!user.isGM && isLocked(target)) throw new Error(`${target.name}'s augments are locked.`);
         itemId = await performTransfer(msg.itemUuid, target);
       } catch (err) {

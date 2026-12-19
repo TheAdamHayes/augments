@@ -44,7 +44,8 @@ function liveScenes() {
 function candidateActors() {
   const out = new Set();
   for (const a of game.actors ?? []) if (a.type === "character" || a.hasPlayerOwner) out.add(a);
-  for (const scene of liveScenes()) for (const t of scene.tokens ?? []) if (t.actor && !t.actorLink) out.add(t.actor);
+  // Every creature on a scene in play: unlinked tokens (their own copy) and linked ones (NPCs too).
+  for (const scene of liveScenes()) for (const t of scene.tokens ?? []) if (t.actor) out.add(t.actor);
   return out;
 }
 

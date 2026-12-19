@@ -20,6 +20,17 @@ In Foundry: Add-on Modules > Install Module, then paste the manifest URL:
 - Remove: right-click a socket, or drag it back into the list.
 - Locking: after a long rest the sheet unlocks; press **Lock in** when done. GMs can always edit and unlock.
 
+## Creatures (NPCs)
+NPC sheets get the Augments tab too, for the GM:
+- Set how many sockets the creature has with the **− / +** buttons (or type a number, 0–20) at the top of the tab. Change it any time.
+  Taking sockets away moves the augments in them into the creature's storage; nothing is deleted.
+- Drag an augment from the **Items sidebar** or a **compendium** straight onto a socket. The creature gets its own copy; the original stays where it was.
+- Below the sockets is an **augment browser** with every augment in the game (the Items sidebar) plus the ones the creature carries.
+  Search by name or effect, filter by rarity, or show only what's on the creature. Drag any augment onto a socket.
+  Switch between **grid** (icons in inventory slots; hover one for its details) and **list** (names and effects) with the buttons by the filters.
+- Creature augments never lock, and only the GM can change them. Their passives and abilities work exactly like a player's.
+- Set them up on the NPC in the Actors sidebar and every token you place afterwards starts with them.
+
 ## How augments work on a character
 Augments are Features. While one isn't socketed, its abilities are stored away and its effects are off, so
 it doesn't appear in action lists or HUDs (including Argon Combat HUD). Socketing it switches everything on,

@@ -2,7 +2,7 @@ import {
   MODULE_ID, RARITIES, canEdit, isLocked, getTotalSlotCount, getSlotLayout, collectAugments,
   getRarity, rarityColor, isSocketGrant, slotCapLabel, removeSocketGrant,
   getEffectText, stripBanner, boldMarkdown, equipAugment, unequipAugment, setLocked, addAugmentFromItem, isAugment,
-  equippedBy,
+  equippedBy, isCreature, supportsAugments, creatureSockets, setCreatureSockets, MAX_CREATURE_SOCKETS,
   escapeHTML as esc
 } from "./core.js";
 import { showAugmentMenu } from "./swap.js";
@@ -68,6 +68,12 @@ function hideAugmentRows(root, actor) {
     if (!grant && !isAugment(item)) continue;
     // Socketed Features stay visible in the Features tab so their actions are easy to reach.
     if (!grant && item.type === "feat" && equippedBy(item) === actor) continue;
+    // A creature's augments the socket system has never touched (given to it by hand before NPCs had
+    // sockets) are still switched on, so keep them in its stat block rather than hiding them.
+    if (!grant && isCreature(actor)) {
+      const F = item.flags?.[MODULE_ID] ?? {};
+      if (!("equippedBy" in F) && !Array.isArray(F.stashedActivities)) continue;
+    }
     row.classList.add("augments-hidden-row");
     const section = row.closest(".items-section, .inventory-list > section, .item-list");
     if (section) touched.add(section);
@@ -89,7 +95,7 @@ const filters = new Map();
 
 export function injectAugmentTab(app, html) {
   const actor = app.actor ?? app.document;
-  if (!actor || actor.documentName !== "Actor" || actor.type !== "character") return;
+  if (!supportsAugments(actor)) return;
   const root = getRoot(app, html);
   if (!root) return;
 
@@ -151,7 +157,8 @@ export function injectAugmentTab(app, html) {
   }
 
   activateListeners(section, actor);
-  applyFilter(section, actor);
+  if (isCreature(actor)) renderCreatureList(section, actor);
+  else applyFilter(section, actor);
   setupScrolling(section);
 }
 
@@ -186,6 +193,19 @@ function setupScrolling(section) {
 /* -------------------------------------------- */
 
 function statusBar(actor) {
+  // Creatures: the GM sets how many sockets they have, and they never lock.
+  if (isCreature(actor)) {
+    const n = creatureSockets(actor);
+    return {
+      cls: "open creature", icon: "fa-dragon",
+      text: game.user.isGM ? "Creature augments. Set its sockets, then drag augments onto them." : "This creature's augments.",
+      button: game.user.isGM ? `<span class="augments-socket-stepper" role="group" aria-label="Sockets">
+          <button type="button" data-augment-action="sockets-down" data-tooltip="One socket fewer" aria-label="One socket fewer" ${n <= 0 ? "disabled" : ""}><i class="fas fa-minus" inert></i></button>
+          <input type="number" class="augments-socket-count" min="0" max="${MAX_CREATURE_SOCKETS}" step="1" value="${n}" aria-label="Number of sockets" data-tooltip="Sockets (0–${MAX_CREATURE_SOCKETS})">
+          <button type="button" data-augment-action="sockets-up" data-tooltip="One more socket" aria-label="One more socket" ${n >= MAX_CREATURE_SOCKETS ? "disabled" : ""}><i class="fas fa-plus" inert></i></button>
+        </span>` : ""
+    };
+  }
   // The audit's test bench: one button to empty it.
   if (actor.flags?.[MODULE_ID]?.bench) {
     return {
@@ -209,6 +229,9 @@ function statusBar(actor) {
 
 function socketsHTML(actor, editable) {
   const layout = getSlotLayout(actor);
+  if (!layout.length && isCreature(actor)) {
+    return `<div class="augments-empty">${game.user.isGM ? "No augment sockets. Add some with the + button above." : "This creature has no augment sockets."}</div>`;
+  }
   if (!layout.length) {
     const first = game.settings.get(MODULE_ID, "firstSlotLevel");
     return `<div class="augments-empty">No augment sockets yet. The first one opens at level ${first}.</div>`;
@@ -288,7 +311,7 @@ function rowHTML(entry, actor, editable) {
   let holderHTML = "";
   if (equipper) {
     const holderState = mine ? "installed" : "equipped";
-    const holderText = mine ? "Installed in your sockets" : `Equipped by ${equipper.name}`;
+    const holderText = mine ? (isCreature(actor) ? "Installed" : "Installed in your sockets") : `Equipped by ${equipper.name}`;
     const holderBadge = mine ? '<i class="fas fa-dna" inert></i>' : '<i class="fas fa-lock" inert></i>';
     holderHTML = `<div class="augment-holder ${holderState}" data-tooltip="${esc(holderText)}">
           <div class="augment-holder-token"><img src="${esc(equipper.img)}" alt="">${holderBadge}</div>
@@ -304,6 +327,7 @@ function rowHTML(entry, actor, editable) {
         <div class="augment-row-title">
           <span class="augment-row-name">${esc(item.name)}</span>
           ${info ? `<span class="augment-rarity-pill">${info.label}</span>` : ""}
+          ${entry.here && !equipper ? `<span class="augment-here-pill" data-tooltip="Carried by ${esc(actor.name)} but not in a socket">Stored here</span>` : ""}
         </div>
         ${physical && physical !== effect ? `<div class="augment-row-physical">${boldMarkdown(physical)}</div>` : ""}
         ${effect ? `<div class="augment-row-effect">${boldMarkdown(effect)}</div>` : ""}
@@ -318,7 +342,216 @@ function rowHTML(entry, actor, editable) {
     </li>`;
 }
 
+/**
+ * A creature's browser: every augment in the game (the Items sidebar), plus the ones this creature
+ * already carries (installed first, then stored). Rows are drawn a page at a time so a library of
+ * hundreds of augments stays quick to search.
+ */
+const PAGE = 60;
+const SOURCES = { all: "All augments", here: "On this creature", world: "Items sidebar" };
+
+function creatureLibrary(actor) {
+  const own = actor.items.filter(isAugment).map(item => ({ item, holder: actor, equipper: equippedBy(item), here: true }));
+  // The whole library is the GM's: players looking at a creature only see what it carries.
+  const world = game.user.isGM ? (game.items?.contents ?? []).filter(isAugment).map(item => ({ item, holder: null, equipper: null, here: false })) : [];
+  const rank = e => (e.equipper ? 0 : e.here ? 1 : 2);
+  return [...own, ...world].sort((a, b) => (rank(a) - rank(b)) || a.item.name.localeCompare(b.item.name));
+}
+
+/** Lower-case effect text for searching, kept until the item's description changes. */
+const searchText = new WeakMap();
+function textOf(item) {
+  const key = `${item.system?.description?.value ?? ""}|${item.flags?.[MODULE_ID]?.effect ?? ""}`;
+  const hit = searchText.get(item);
+  if (hit?.key === key) return hit.text;
+  const text = `${getEffectText(item)} ${item.flags?.[MODULE_ID]?.effect ?? ""} ${item.flags?.[MODULE_ID]?.physical ?? ""}`.toLowerCase();
+  searchText.set(item, { key, text });
+  return text;
+}
+
+function creatureMatches(entry, state) {
+  if (state.source === "here" && !entry.here) return false;
+  if (state.source === "world" && entry.here) return false;
+  if (state.rarity && getRarity(entry.item) !== state.rarity) return false;
+  if (!state.q) return true;
+  const name = entry.item.name.toLowerCase();
+  return state.q.split(/\s+/).every(w => name.includes(w) || textOf(entry.item).includes(w));
+}
+
+/** List or grid, remembered per browser (this person's choice, on this computer). */
+const VIEW_KEY = `${MODULE_ID}.creatureView`;
+function browserView() {
+  try { return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "grid"; } catch (e) { return "grid"; }
+}
+function setBrowserView(view) {
+  try { localStorage.setItem(VIEW_KEY, view); } catch (e) { /* storage unavailable */ }
+}
+const pageSize = view => (view === "grid" ? 120 : PAGE);
+
+/** One augment as an inventory tile: its icon in a rarity frame. Details show on hover. */
+function tileHTML(entry, actor, editable) {
+  const { item, equipper } = entry;
+  const rarity = getRarity(item);
+  const mine = equipper === actor;
+  const draggable = editable && (!equipper || mine);
+  const state = mine ? "installed" : entry.here ? "stored" : "";
+  return `<li class="augment-tile ${rarity ? `rarity-${rarity}` : ""} ${state}" data-uuid="${esc(item.uuid)}" draggable="${draggable}"
+      style="--rarity:${rarityColor(item)}" aria-label="${esc(item.name)}" tabindex="0">
+      <span class="augment-tile-frame"><img src="${esc(item.img)}" alt="" loading="lazy"></span>
+      ${mine ? `<span class="augment-tile-badge" aria-hidden="true"><i class="fas fa-dna" inert></i></span>`
+        : entry.here ? `<span class="augment-tile-badge stored" aria-hidden="true"><i class="fas fa-box" inert></i></span>` : ""}
+      <span class="augment-tile-name">${esc(item.name)}</span>
+    </li>`;
+}
+
+/** The hover card for a tile: icon, name, rarity, where it is, uses and the full effect. */
+function tileTipHTML(item, actor) {
+  const info = RARITIES[getRarity(item)];
+  const equipper = equippedBy(item);
+  const where = equipper === actor ? "Installed" : item.parent === actor ? "Stored on this creature" : "Items sidebar";
+  const physical = getPhysicalText(item);
+  const effect = getEffectText(item);
+  return `<div class="aug-tip-head">
+      <img src="${esc(item.img)}" alt="">
+      <div><b>${esc(item.name)}</b>
+        <span class="aug-tip-meta">${info ? `<span class="augment-rarity-pill">${info.label}</span>` : ""}<em>${where}</em></span></div>
+    </div>
+    ${usesHTML(item)}
+    ${physical && physical !== effect ? `<p class="aug-tip-physical">${boldMarkdown(physical)}</p>` : ""}
+    ${effect ? `<p class="aug-tip-effect">${boldMarkdown(effect)}</p>` : ""}
+    <p class="aug-tip-help">${canEdit(actor) ? "Drag onto a socket · click to open · right-click for more" : "Click to open"}</p>`;
+}
+
+let tipEl = null, tipTimer = null, tipWatch = false;
+function hideTip() {
+  clearTimeout(tipTimer);
+  tipEl?.remove();
+  tipEl = null;
+}
+/** Close the hover card when the pointer leaves the tiles, the page scrolls or the window loses focus
+ *  (also covers a sheet closing or re-rendering under the pointer). */
+function watchTip() {
+  if (tipWatch) return;
+  tipWatch = true;
+  document.addEventListener("pointerover", ev => { if (tipEl && !ev.target?.closest?.(".augment-tile")) hideTip(); }, true);
+  document.addEventListener("wheel", () => hideTip(), { capture: true, passive: true });
+  window.addEventListener("blur", () => hideTip());
+}
+function showTip(tile, actor) {
+  watchTip();
+  hideTip();
+  tipTimer = setTimeout(async () => {
+    if (!tile.isConnected || !tile.matches(":hover, :focus-visible")) return;
+    const item = globalThis.fromUuidSync?.(tile.dataset.uuid) ?? await fromUuid(tile.dataset.uuid);
+    if (!item || !tile.isConnected) return;
+    tipEl = document.createElement("div");
+    tipEl.className = "aug-tile-tip";
+    tipEl.style.setProperty("--rarity", rarityColor(item));
+    tipEl.innerHTML = tileTipHTML(item, actor);
+    document.body.append(tipEl);
+    // Beside the tile, kept on screen.
+    const r = tile.getBoundingClientRect(), t = tipEl.getBoundingClientRect();
+    let x = r.right + 10, y = r.top;
+    if (x + t.width > window.innerWidth - 8) x = r.left - t.width - 10;
+    if (x < 8) x = Math.min(window.innerWidth - t.width - 8, Math.max(8, r.left));
+    y = Math.max(8, Math.min(y, window.innerHeight - t.height - 8));
+    tipEl.style.left = `${x}px`;
+    tipEl.style.top = `${y}px`;
+    requestAnimationFrame(() => tipEl?.classList.add("open"));
+  }, 250);
+}
+
+/** Draw the matching augments (a page at a time) into the creature's browser, as a list or a grid. */
+function renderCreatureList(section, actor) {
+  const list = section.querySelector(".augments-list");
+  if (!list) return;
+  hideTip();
+  const view = browserView();
+  const state = filters.get(actor.uuid) ?? { q: "", rarity: "", source: "all", limit: pageSize(view) };
+  const limit = state.limit ?? pageSize(view);
+  const editable = canEdit(actor);
+  const all = creatureLibrary(actor);
+  const hits = all.filter(e => creatureMatches(e, state));
+  const shown = hits.slice(0, limit);
+  const left = hits.length - shown.length;
+  list.classList.toggle("grid", view === "grid");
+  section.querySelector(".augments-pool")?.classList.toggle("grid", view === "grid");
+  for (const b of section.querySelectorAll("[data-augment-view]")) {
+    b.classList.toggle("active", b.dataset.augmentView === view);
+    b.setAttribute("aria-pressed", String(b.dataset.augmentView === view));
+  }
+  list.innerHTML = shown.length
+    ? shown.map(e => (view === "grid" ? tileHTML(e, actor, editable) : rowHTML(e, actor, editable))).join("")
+      + (left > 0 ? `<li class="augments-more"><button type="button" data-augment-more>
+          <i class="fas fa-chevron-down" inert></i> Show ${Math.min(pageSize(view), left)} more (${left} left)</button></li>` : "")
+    : `<li class="augments-list-empty">${all.length
+      ? "No augments match. Try another name, rarity or source."
+      : "No augments in this game yet. Import some from the Items sidebar (Import augments)."}</li>`;
+  const counter = section.querySelector(".augments-shown");
+  if (counter) counter.textContent = hits.length === all.length ? `(${all.length})` : `(${hits.length} of ${all.length})`;
+  bindItems(list, section, actor);
+  for (const tile of list.querySelectorAll(".augment-tile[data-uuid]")) {
+    tile.addEventListener("mouseenter", () => showTip(tile, actor));
+    tile.addEventListener("focus", () => showTip(tile, actor));
+    for (const ev of ["mouseleave", "blur", "dragstart", "pointerdown", "contextmenu"]) tile.addEventListener(ev, hideTip);
+    tile.addEventListener("keydown", event => {
+      if (event.key === "Enter") { event.preventDefault(); openAugment(tile.dataset.uuid); }
+    });
+  }
+  list.querySelector("[data-augment-more]")?.addEventListener("click", event => {
+    event.preventDefault();
+    event.stopPropagation();
+    filters.set(actor.uuid, { ...state, limit: limit + pageSize(view) });
+    renderCreatureList(section, actor);
+  });
+}
+
+function buildCreatureHTML(actor) {
+  const editable = canEdit(actor);
+  const status = statusBar(actor);
+  const layout = getSlotLayout(actor);
+  const used = layout.filter(s => s.item).length;
+  const state = filters.get(actor.uuid) ?? { q: "", rarity: "", source: "all", limit: pageSize(browserView()) };
+  const rarityOptions = Object.entries(RARITIES)
+    .map(([key, r]) => `<option value="${key}" ${state.rarity === key ? "selected" : ""}>${r.label}</option>`).join("");
+  const sourceOptions = Object.entries(SOURCES)
+    .map(([key, label]) => `<option value="${key}" ${(state.source ?? "all") === key ? "selected" : ""}>${label}</option>`).join("");
+  return `<div class="augments-container creature">
+    <div class="augments-top">
+    <div class="augments-status ${status.cls}">
+      <i class="fas ${status.icon}" inert></i>
+      <span class="augments-status-text">${status.text}</span>
+      <span class="augments-status-count">${used} / ${getTotalSlotCount(actor)} sockets</span>
+      ${status.button}
+    </div>
+    <div class="augments-board${layout.length > 6 ? " many" : ""}">${socketsHTML(actor, editable)}</div>
+    <div class="augments-toolbar">
+      <label class="augments-search">
+        <i class="fas fa-search" inert></i>
+        <input type="search" placeholder="Search by name or effect" value="${esc(state.q)}" aria-label="Search augments">
+      </label>
+      <select class="augments-rarity-filter" aria-label="Filter by rarity">
+        <option value="">All rarities</option>${rarityOptions}
+      </select>
+      <select class="augments-source-filter" aria-label="Which augments" ${game.user.isGM ? "" : "hidden"}>${sourceOptions}</select>
+      <span class="augments-view-toggle" role="group" aria-label="View">
+        <button type="button" data-augment-view="grid" data-tooltip="Grid: icons, hover for details" aria-label="Grid view"><i class="fas fa-grip" inert></i></button>
+        <button type="button" data-augment-view="list" data-tooltip="List: names and effects" aria-label="List view"><i class="fas fa-list" inert></i></button>
+      </span>
+    </div>
+    </div>
+    <div class="augments-pool">
+      <div class="augments-list-header">
+        <span>Augment browser <span class="augments-shown"></span>${editable ? `<em class="augments-hint">Drag one onto a socket</em>` : ""}</span>
+        <span>Uses</span>
+      </div>
+      <ol class="augments-list"></ol>
+    </div>
+  </div>`;
+}
+
 function buildHTML(actor) {
+  if (isCreature(actor)) return buildCreatureHTML(actor);
   const editable = canEdit(actor);
   const status = statusBar(actor);
   const layout = getSlotLayout(actor);
@@ -387,37 +620,9 @@ function readDragData(event) {
   try { return JSON.parse(event.dataTransfer.getData("text/plain")); } catch (e) { return null; }
 }
 
-function activateListeners(section, actor) {
-  // Search and filter: handled here so typing never submits or re-renders the sheet.
-  const search = section.querySelector(".augments-search input");
-  const raritySelect = section.querySelector(".augments-rarity-filter");
-  const updateFilter = () => {
-    filters.set(actor.uuid, { q: search.value.trim().toLowerCase(), rarity: raritySelect.value });
-    applyFilter(section, actor);
-  };
-  for (const el of [search, raritySelect]) {
-    el.addEventListener("input", event => { event.stopPropagation(); updateFilter(); });
-    el.addEventListener("change", event => { event.stopPropagation(); updateFilter(); });
-  }
-  search.addEventListener("keydown", event => { if (event.key === "Enter") event.preventDefault(); });
-
-  for (const btn of section.querySelectorAll("[data-augment-action]")) {
-    btn.addEventListener("click", async event => {
-      event.preventDefault();
-      if (btn.dataset.augmentAction === "unlock") return setLocked(actor, false);
-      if (btn.dataset.augmentAction === "clear-bench") {
-        const ids = actor.items.filter(i => i.flags?.[MODULE_ID]?.testOf).map(i => i.id);
-        if (ids.length) await actor.deleteEmbeddedDocuments("Item", ids);
-        await actor.setFlag(MODULE_ID, "slots", []);
-        return ui.notifications.info(`Removed ${ids.length} test augments from the test bench.`);
-      }
-      const ok = await confirmDialog("Lock in augments",
-        "<p>Lock in these augments? You won't be able to swap them until you finish another long rest.</p>");
-      if (ok) await setLocked(actor, true);
-    });
-  }
-
-  for (const el of section.querySelectorAll(".augment-row[data-uuid], .augment-socket[data-uuid]")) {
+/** Click, use, stack, right-click and drag on augment rows and sockets inside `scope`. */
+function bindItems(scope, section, actor) {
+  for (const el of scope.querySelectorAll(".augment-row[data-uuid], .augment-tile[data-uuid], .augment-socket[data-uuid]")) {
     el.addEventListener("click", event => {
       event.preventDefault();
       event.stopPropagation();
@@ -426,7 +631,7 @@ function activateListeners(section, actor) {
   }
 
   // Installed augments with abilities: use them straight from the tab.
-  for (const btn of section.querySelectorAll(".augment-use[data-use]")) {
+  for (const btn of scope.querySelectorAll(".augment-use[data-use]")) {
     btn.addEventListener("click", async event => {
       event.preventDefault();
       event.stopPropagation();
@@ -449,7 +654,7 @@ function activateListeners(section, actor) {
   }
 
   // Stack counters (e.g. Redline): click +1, right-click -1.
-  for (const pill of section.querySelectorAll(".augment-stack[data-uuid]")) {
+  for (const pill of scope.querySelectorAll(".augment-stack[data-uuid]")) {
     const change = async (event, delta) => {
       event.preventDefault();
       event.stopPropagation();
@@ -462,7 +667,7 @@ function activateListeners(section, actor) {
   }
 
   // Right-click a row: Equip (with a swap picker when sockets are full), Use, Remove, View.
-  for (const row of section.querySelectorAll(".augment-row[data-uuid]")) {
+  for (const row of scope.querySelectorAll(".augment-row[data-uuid], .augment-tile[data-uuid]")) {
     row.addEventListener("contextmenu", async event => {
       event.preventDefault();
       event.stopPropagation();
@@ -471,7 +676,7 @@ function activateListeners(section, actor) {
     });
   }
 
-  for (const el of section.querySelectorAll('[draggable="true"][data-uuid]')) {
+  for (const el of scope.querySelectorAll('[draggable="true"][data-uuid]')) {
     el.addEventListener("dragstart", event => {
       event.stopPropagation();
       const slot = el.closest(".augment-slot")?.dataset.slot;
@@ -484,6 +689,80 @@ function activateListeners(section, actor) {
     });
     el.addEventListener("dragend", () => section.classList.remove("dragging"));
   }
+}
+
+function activateListeners(section, actor) {
+  // Search and filter: handled here so typing never submits or re-renders the sheet.
+  const search = section.querySelector(".augments-search input");
+  const raritySelect = section.querySelector(".augments-rarity-filter");
+  const sourceSelect = section.querySelector(".augments-source-filter");
+  if (search && raritySelect && sourceSelect) {
+    // A creature's browser: filter the whole library and redraw the first page of matches.
+    let timer = null;
+    const update = () => {
+      filters.set(actor.uuid, { q: search.value.trim().toLowerCase(), rarity: raritySelect.value, source: sourceSelect.value, limit: pageSize(browserView()) });
+      renderCreatureList(section, actor);
+    };
+    for (const btn of section.querySelectorAll("[data-augment-view]")) {
+      btn.addEventListener("click", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        setBrowserView(btn.dataset.augmentView);
+        update();
+      });
+    }
+    search.addEventListener("input", event => { event.stopPropagation(); clearTimeout(timer); timer = setTimeout(update, 150); });
+    for (const el of [search, raritySelect, sourceSelect]) el.addEventListener("change", event => { event.stopPropagation(); update(); });
+    search.addEventListener("keydown", event => { if (event.key === "Enter") event.preventDefault(); });
+  } else if (search && raritySelect) {
+    const updateFilter = () => {
+      filters.set(actor.uuid, { q: search.value.trim().toLowerCase(), rarity: raritySelect.value });
+      applyFilter(section, actor);
+    };
+    for (const el of [search, raritySelect]) {
+      el.addEventListener("input", event => { event.stopPropagation(); updateFilter(); });
+      el.addEventListener("change", event => { event.stopPropagation(); updateFilter(); });
+    }
+    search.addEventListener("keydown", event => { if (event.key === "Enter") event.preventDefault(); });
+  }
+
+  // GM: a creature's socket count.
+  const count = section.querySelector(".augments-socket-count");
+  if (count) {
+    const commit = () => {
+      const v = count.value.trim();
+      if (v === "" || !Number.isFinite(Number(v))) { count.value = String(creatureSockets(actor)); return; }
+      return setCreatureSockets(actor, v);
+    };
+    count.addEventListener("input", event => event.stopPropagation());
+    count.addEventListener("change", event => { event.stopPropagation(); commit(); });
+    count.addEventListener("keydown", event => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      event.stopPropagation();
+      commit();
+    });
+  }
+
+  for (const btn of section.querySelectorAll("[data-augment-action]")) {
+    btn.addEventListener("click", async event => {
+      event.preventDefault();
+      if (btn.dataset.augmentAction === "unlock") return setLocked(actor, false);
+      if (btn.dataset.augmentAction === "sockets-up") return setCreatureSockets(actor, creatureSockets(actor) + 1);
+      if (btn.dataset.augmentAction === "sockets-down") return setCreatureSockets(actor, creatureSockets(actor) - 1);
+      if (btn.dataset.augmentAction === "clear-bench") {
+        const ids = actor.items.filter(i => i.flags?.[MODULE_ID]?.testOf).map(i => i.id);
+        if (ids.length) await actor.deleteEmbeddedDocuments("Item", ids);
+        await actor.setFlag(MODULE_ID, "slots", []);
+        return ui.notifications.info(`Removed ${ids.length} test augments from the test bench.`);
+      }
+      const ok = await confirmDialog("Lock in augments",
+        "<p>Lock in these augments? You won't be able to swap them until you finish another long rest.</p>");
+      if (ok) await setLocked(actor, true);
+    });
+  }
+
+  bindItems(section, section, actor);
 
   // GM: remove an extra socket.
   for (const btn of section.querySelectorAll(".augment-slot-remove")) {
@@ -517,10 +796,25 @@ function activateListeners(section, actor) {
       event.preventDefault();
       event.stopPropagation();
       slot.classList.remove("drag-over");
-      const data = readDragData(event);
-      if (data?.type !== "Augment") return;
-      const item = await fromUuid(data.uuid);
-      if (item) await equipAugment(actor, slot.dataset.slot, item);
+      let data = readDragData(event);
+      if (!data) {
+        const TE = foundry.applications?.ux?.TextEditor?.implementation ?? globalThis.TextEditor;
+        data = TE?.getDragEventData?.(event);
+      }
+      if (data?.type === "Augment") {
+        const item = await fromUuid(data.uuid);
+        if (item) await equipAugment(actor, slot.dataset.slot, item);
+        return;
+      }
+      // GM: an augment straight from the Items sidebar, a compendium or another sheet. A copy is
+      // made on this actor (the original stays where it was unless it belonged to someone else here).
+      if (data?.type === "Item" && data.uuid && game.user.isGM) {
+        const item = await fromUuid(data.uuid);
+        if (!item) return;
+        if (isSocketGrant(item)) return addAugmentFromItem(actor, data.uuid);
+        if (!isAugment(item)) return ui.notifications.warn(`${item.name} isn't an augment. Tick its Augment property first.`);
+        await equipAugment(actor, slot.dataset.slot, item);
+      }
     });
   }
 

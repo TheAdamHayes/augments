@@ -1,5 +1,5 @@
 import {
-  RARITIES, canEdit, equippedBy, getSlotLayout, getRarity, rarityColor, rarityRank,
+  RARITIES, canEdit, equippedBy, isCreature, lockedMessage, getSlotLayout, getRarity, rarityColor, rarityRank,
   slotAccepts, slotCapLabel, equipAugment, unequipAugment, escapeHTML as esc
 } from "./core.js";
 import { postAugmentCard } from "./chat.js";
@@ -10,13 +10,13 @@ import { postAugmentCard } from "./chat.js";
 
 /** Equip into the first free socket, or ask which augment to swap out if every socket is full. */
 export async function quickEquip(actor, item) {
-  if (!canEdit(actor)) return ui.notifications.warn(`${actor.name}'s augments are locked until the next long rest.`);
+  if (!canEdit(actor)) return ui.notifications.warn(lockedMessage(actor));
   const current = equippedBy(item);
   if (current === actor) return ui.notifications.info(`${item.name} is already installed.`);
   if (current) return ui.notifications.warn(`${item.name} is already equipped by ${current.name}.`);
 
   const layout = getSlotLayout(actor).filter(s => !s.overflow);
-  if (!layout.length) return ui.notifications.warn(`${actor.name} has no augment sockets yet.`);
+  if (!layout.length) return ui.notifications.warn(isCreature(actor) ? `${actor.name} has no augment sockets. Add one at the top of its Augments tab.` : `${actor.name} has no augment sockets yet.`);
   const fits = layout.filter(s => slotAccepts(s, item));
   if (!fits.length) {
     return ui.notifications.warn(`None of ${actor.name}'s sockets can hold ${RARITIES[getRarity(item)]?.label ?? "this"} augments.`);
@@ -175,7 +175,7 @@ export function showAugmentMenu(event, actor, item, { openSheet }) {
   const entries = [];
   if (!equipper) {
     let note = "";
-    if (!editable) note = "Locked until long rest";
+    if (!editable) note = isCreature(actor) ? "GM only" : "Locked until long rest";
     else if (!getSlotLayout(actor).some(s => !s.overflow)) note = "No sockets yet";
     else if (!fit.any) note = "No socket can hold this rarity";
     entries.push({
@@ -190,7 +190,7 @@ export function showAugmentMenu(event, actor, item, { openSheet }) {
     const slot = getSlotLayout(actor).find(s => s.itemId === item.id);
     entries.push({
       icon: "fa-eject", label: "Remove from socket", disabled: !editable,
-      note: editable ? "" : "Locked until long rest", run: () => unequipAugment(actor, slot.key)
+      note: editable ? "" : isCreature(actor) ? "GM only" : "Locked until long rest", run: () => unequipAugment(actor, slot.key)
     });
   }
   entries.push({ icon: "fa-eye", label: "View details", run: () => openSheet(item.uuid) });
@@ -198,7 +198,8 @@ export function showAugmentMenu(event, actor, item, { openSheet }) {
     icon: "fa-comment", label: "Post reminders to chat",
     run: async () => { if (!(await postAugmentCard(item, { force: true }))) ui.notifications.info(`${item.name} has nothing to remind you of.`); }
   });
-  if (game.user.isGM) {
+  // Only augments carried by someone: never the Items-sidebar originals shown in a creature's browser.
+  if (game.user.isGM && item.parent) {
     entries.push({ icon: "fa-trash", label: "Delete augment", danger: true, run: () => deleteAugment(item) });
   }
 

@@ -1,7 +1,7 @@
 import {
   MODULE_ID, SOCKET, RARITIES, getRarity, rarityColor, equippedBy, isAugment, registerSocketHandler,
   escapeHTML as esc
-, reminderMode, firstToday, gmUserIds } from "./core.js";
+, reminderMode, firstToday, gmUserIds, isCreature } from "./core.js";
 import { getStack, setStackValue, fillStackText } from "./stacks.js";
 import { describeChanges } from "./automation.js";
 
@@ -113,6 +113,9 @@ export async function postAugmentCard(item, { timing = null, whisper = null, for
   const Msg = ChatMessage.implementation ?? ChatMessage;
   const speaker = Msg.getSpeaker({ actor: item.parent?.documentName === "Actor" ? item.parent : null });
   const flags = { [MODULE_ID]: { card: true, itemUuid: item.uuid } };
+  // A monster's augments (or an Items-sidebar original) are the GM's secret: whisper them to the GM.
+  const holder = item.parent?.documentName === "Actor" ? item.parent : null;
+  if (!whisper?.length && (!holder || (isCreature(holder) && !holder.hasPlayerOwner))) whisper = gmUserIds();
   let msg = null;
   const content = buildCardHTML(item, { timing, remember });
   if (content) {
