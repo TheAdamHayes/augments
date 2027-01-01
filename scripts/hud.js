@@ -2,6 +2,7 @@ import {
   MODULE_ID, RARITIES, getSlotLayout, getRarity, rarityColor, getEffectText, boldMarkdown, escapeHTML as esc
 } from "./core.js";
 import { openAugment } from "./ui.js";
+import { hudFabledHTML, bindHudFabled } from "./fabled-ui.js";
 
 /** Tooltip body for an augment. Foundry draws it (data-tooltip-html), so it sits above all UI. */
 function tooltipHTML(item) {
@@ -99,11 +100,12 @@ function iconHTML(item, i) {
 
 function contentHTML() {
   const groups = hudGroups();
+  const shared = hudFabledHTML(); // the party's Fabled augment, on top
   if (!groups.length) {
-    return `<div class="aug-hud-note" data-tooltip="Select a token to see its augments"><i class="fas fa-hand-pointer" inert></i></div>`;
+    return shared + `<div class="aug-hud-note" data-tooltip="Select a token to see its augments"><i class="fas fa-hand-pointer" inert></i></div>`;
   }
   let i = 0;
-  return groups.map(({ actor, img }) => {
+  return shared + groups.map(({ actor, img }) => {
     const items = installed(actor);
     const owner = groups.length > 1
       ? `<div class="aug-hud-owner" data-tooltip="${esc(actor.name)}"><img src="${esc(img)}" alt=""></div>` : "";
@@ -131,7 +133,8 @@ function hideTip() {
 /* -------------------------------------------- */
 
 function bindIcons(scroll) {
-  for (const btn of scroll.querySelectorAll(".aug-hud-icon")) {
+  bindHudFabled(scroll);
+  for (const btn of scroll.querySelectorAll(".aug-hud-icon:not(.aug-hud-fabled)")) {
     // Belt and braces: ask Foundry's tooltip manager to show it, in case its own hover detection doesn't.
     btn.addEventListener("pointerenter", () => {
       try {
@@ -250,7 +253,7 @@ export function refreshHud() {
   if (!scroll) return;
   const next = document.createElement("div");
   next.innerHTML = contentHTML();
-  const keyOf = el => `${el.dataset.uuid ?? ""}|${el.classList.contains("aug-hud-active") ? "a" : el.className}`;
+  const keyOf = el => `${el.dataset.uuid ?? el.dataset.sig ?? ""}|${el.classList.contains("aug-hud-active") ? "a" : el.className}`;
   const same = scroll.children.length === next.children.length
     && [...next.children].every((el, i) => keyOf(el) === keyOf(scroll.children[i]));
 

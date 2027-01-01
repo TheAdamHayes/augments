@@ -186,8 +186,8 @@ export async function createSocketItems() {
   let folder = game.folders.find(f => f.type === "Item" && f.name === "Augment Sockets");
   folder ??= await Folder.create({ name: "Augment Sockets", type: "Item", color: "#2a3a4a" });
   const have = new Set(game.items.filter(isSocketGrant).map(i => i.flags[MODULE_ID].socketGrant.rarity));
-  const order = Object.keys(RARITIES);
-  const data = Object.entries(RARITIES).filter(([key]) => !have.has(key)).map(([key, r]) => {
+  const order = Object.keys(RARITIES).filter(k => k !== "fabled"); // the Fabled socket is shared, not an item
+  const data = Object.entries(RARITIES).filter(([key]) => order.includes(key) && !have.has(key)).map(([key, r]) => {
     const allowed = order.slice(0, order.indexOf(key) + 1).map(k => RARITIES[k].label).join(", ");
     return {
       name: `${r.label} Augment Socket`,

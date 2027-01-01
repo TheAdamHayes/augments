@@ -1,4 +1,4 @@
-import { MODULE_ID, getEffectText, equippedBy, change } from "./core.js";
+import { MODULE_ID, getEffectText, equippedBy, isFabled, change } from "./core.js";
 export { change };
 import { applyStackValue } from "./stacks.js";
 
@@ -1632,9 +1632,11 @@ function initialDisabled(effect, { onActor, socketed }) {
 export function planAutomation(item, text = null) {
   const effectText = text ?? getEffectText(item);
   const seed = item.id ?? item.name;
-  const result = analyzeEffect(effectText, { name: item.name, img: item.img, seed });
+  // A Fabled augment runs from the party's shared socket (fabled.js), so nothing is built on the item itself.
+  const fabled = isFabled(item);
+  const result = analyzeEffect(fabled ? "" : effectText, { name: item.name, img: item.img, seed });
   let ov = null;
-  try { ov = overrideLookup(item, effectText); } catch (e) { ov = null; }
+  try { ov = fabled ? null : overrideLookup(item, effectText); } catch (e) { ov = null; }
   if (ov) applyOverride(result, ov, { name: item.name, seed });
   const data = automationData(result, item.type);
   const src = item.toObject();

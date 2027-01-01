@@ -1,4 +1,4 @@
-import { MODULE_ID, isAugment, escapeHTML as esc, reminderControl } from "./core.js";
+import { MODULE_ID, isAugment, isFabled, escapeHTML as esc, reminderControl } from "./core.js";
 import { TRIGGERS, durationSeconds } from "./automation.js";
 import { getBench, benchCopy, clearBench } from "./audit.js";
 import { resetTriggerMemory, triggerReport } from "./triggers.js";
@@ -650,7 +650,7 @@ export async function runSelfTest({ mode = "types", chat = "trim", resume = fals
   const settings = {};
   for (const k of ["triggerMode", "triggerDebug", "autoTargetAreas"]) { try { settings[k] = game.settings.get(MODULE_ID, k); } catch (e) { /* missing */ } }
   const sweep = mode === "everything" || onlyProblems;
-  let augments = game.items.filter(isAugment).sort((a, b) => a.name.localeCompare(b.name));
+  let augments = game.items.filter(i => isAugment(i) && !isFabled(i)).sort((a, b) => a.name.localeCompare(b.name));
   // Recheck: only the augments the last full sweep flagged.
   if (onlyProblems) {
     const last = lastReport();

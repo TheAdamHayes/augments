@@ -1615,3 +1615,6 @@ export function resetTriggerMemory() {
 }
 
 export const _test = { templateContains, healsSelf, relates, relatesEnemy, rollOutcome, expiryFor, listeners, inArea, turnStats, checkCondition, syncAuras, bankPreview };
+
+/** Shared with the Fabled runtime (fabled-track.js, fabled-power.js). */
+export { tokenOf, docOf, centerOf, measure, distance, disposition, hpOf, liveScenes, ranged, ownersOf, healActor };

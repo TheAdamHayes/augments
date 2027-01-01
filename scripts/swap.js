@@ -1,7 +1,9 @@
 import {
   RARITIES, canEdit, equippedBy, isCreature, lockedMessage, getSlotLayout, getRarity, rarityColor, rarityRank,
-  slotAccepts, slotCapLabel, equipAugment, unequipAugment, escapeHTML as esc
+  slotAccepts, slotCapLabel, equipAugment, unequipAugment, isFabled, escapeHTML as esc
 } from "./core.js";
+import { slotFabled } from "./fabled-ui.js";
+import { fabledState, canUseSocket, fabledLevel, members } from "./fabled.js";
 import { postAugmentCard } from "./chat.js";
 
 /* -------------------------------------------- */
@@ -10,6 +12,7 @@ import { postAugmentCard } from "./chat.js";
 
 /** Equip into the first free socket, or ask which augment to swap out if every socket is full. */
 export async function quickEquip(actor, item) {
+  if (isFabled(item) && !isCreature(actor)) return slotFabled(item);
   if (!canEdit(actor)) return ui.notifications.warn(lockedMessage(actor));
   const current = equippedBy(item);
   if (current === actor) return ui.notifications.info(`${item.name} is already installed.`);
@@ -173,7 +176,12 @@ export function showAugmentMenu(event, actor, item, { openSheet }) {
   const canUse = mine && item.parent === actor && (item.system?.activities?.size ?? 0) > 0 && typeof item.use === "function";
 
   const entries = [];
-  if (!equipper) {
+  if (isFabled(item)) {
+    // Goes in the party's shared socket, whoever is carrying it.
+    const here = fabledState()?.uuid === item.uuid;
+    const note = isCreature(actor) ? "Not for creatures" : here ? "Already there" : !canUseSocket() ? `Opens at level ${fabledLevel()}` : !game.user.isGM && members().length ? "Not during combat" : "";
+    entries.push({ icon: "fa-star", label: "Put in the Fabled socket", disabled: !!note, note, run: () => slotFabled(item) });
+  } else if (!equipper) {
     let note = "";
     if (!editable) note = isCreature(actor) ? "GM only" : "Locked until long rest";
     else if (!getSlotLayout(actor).some(s => !s.overflow)) note = "No sockets yet";

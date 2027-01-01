@@ -1,9 +1,10 @@
 import {
-  MODULE_ID, RARITIES, isAugment, equippedBy, getRarity, getEffectText, effectFromDescription, effectKey,
+  MODULE_ID, RARITIES, isAugment, isFabled, equippedBy, getRarity, getEffectText, effectFromDescription, effectKey,
   describeAugmentHTML, addBanner, stripBanner, versionOf, historyWith, HISTORY_MAX, pinWindow, escapeHTML as esc
 } from "./core.js";
 import { planAutomation, applyAutomation } from "./automation.js";
 import { checkAutomation } from "./checker.js";
+import { openFabledEditor } from "./fabled-edit.js";
 import { isProtected, confirmProtected, getReview, setOverride, nameKey } from "./review.js";
 import { suggestFormatting, applySuggestions, wordDiff, editExcerpt } from "./style.js";
 import { rulesBase, rulesHTML, collectRules, typedReminders, refreshCard, textFromRules, withRules, canonicalRules, buildLines as ruleLines } from "./rules-editor.js";
@@ -724,6 +725,7 @@ export const ChangeAugment = AppV2 ? class ChangeAugment extends AppV2 {
 
 export function openChangeAugment(item, { tab = null } = {}) {
   if (!item || !isAugment(item)) return;
+  if (isFabled(item)) return openFabledEditor(item);
   if (!ChangeAugment) return ui.notifications.warn("Change augment needs Foundry v13 or newer.");
   const open = foundry.applications.instances?.get(changeWindowId(item));
   const app = open ?? new ChangeAugment(item);
@@ -751,6 +753,10 @@ export function registerChangeAugment() {
   // A changed description: keep the stored effect text in step, record the old version, then rebuild.
   Hooks.on("preUpdateItem", (item, changes, options) => {
     if (options?.augmentsEditor || options?.[MODULE_ID] || !isAugment(item)) return;
+    if (isFabled(item)) {
+      if (foundry.utils.hasProperty(changes ?? {}, "system.description.value")) ui.notifications.info(`${item.name}: its quests and power come from Change augment, not the description.`);
+      return;
+    }
     const html = foundry.utils.getProperty(changes, "system.description.value") ?? changes?.["system.description.value"];
     if (typeof html !== "string") return;
     const next = effectFromDescription(html);

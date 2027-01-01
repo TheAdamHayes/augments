@@ -1,5 +1,5 @@
 import {
-  MODULE_ID, RARITIES, isAugment, getRarity, getEffectText, boldMarkdown, pinWindow, escapeHTML as esc
+  MODULE_ID, RARITIES, isAugment, isFabled, getRarity, getEffectText, boldMarkdown, pinWindow, escapeHTML as esc
 } from "./core.js";
 import { planAutomation, applyAutomation } from "./automation.js";
 import { checkAutomation } from "./checker.js";
@@ -134,7 +134,7 @@ export const AugmentAudit = AppV2 ? class AugmentAudit extends AppV2 {
   }
 
   computeRows() {
-    this.auditRows = game.items.filter(isAugment).sort((a, b) => a.name.localeCompare(b.name)).map(analyse);
+    this.auditRows = game.items.filter(i => isAugment(i) && !isFabled(i)).sort((a, b) => a.name.localeCompare(b.name)).map(analyse);
   }
 
   async _renderHTML() {

@@ -15,7 +15,9 @@ export const RARITIES = {
   average: { label: "Average", color: "#ffe257" },
   complex: { label: "Complex", color: "#ff8a1f" },
   perfect: { label: "Perfect", color: "#59b2ff" },
-  special: { label: "Special", color: "#42ffc5" }
+  special: { label: "Special", color: "#42ffc5" },
+  // One shared socket for the whole party (see fabled.js). Never goes in a normal socket.
+  fabled: { label: "Fabled", color: "#e07bff" }
 };
 
 const DND5E_RARITY_MAP = { common: "simple", uncommon: "average", rare: "complex", veryrare: "perfect", legendary: "perfect", artifact: "special" };
@@ -32,6 +34,9 @@ export function getRarity(item) {
   return normalizeRarity(flags.rarity) || normalizeRarity(flags.tier) || normalizeRarity(item?.system?.rarity);
 }
 
+/** Fabled augments belong in the party's shared Fabled socket, not in anyone's own sockets. */
+export const isFabled = item => getRarity(item) === "fabled";
+
 export function rarityColor(item) {
   return RARITIES[getRarity(item)]?.color ?? "#8a93a6";
 }
@@ -47,7 +52,7 @@ export function change(key, type, value) {
 }
 
 /** Rarity order, lowest first. Augments without a rarity count as the lowest. */
-export const RARITY_ORDER = ["simple", "average", "complex", "perfect", "special"];
+export const RARITY_ORDER = ["simple", "average", "complex", "perfect", "special", "fabled"];
 export function rarityRank(key) {
   const i = RARITY_ORDER.indexOf(key);
   return i < 0 ? 0 : i;
@@ -158,6 +163,14 @@ export function registerSettings() {
     scope: "client", config: true, type: Boolean, default: false
   });
   game.settings.register(MODULE_ID, "reviews", { scope: "world", config: false, type: Object, default: {} });
+  reg("fabledLevel", {
+    name: "Fabled socket level",
+    hint: "Character level at which a player gets access to the party's shared Fabled augment socket.",
+    type: Number, default: 14, onChange: () => Hooks.callAll("augments.fabledChanged")
+  });
+  game.settings.register(MODULE_ID, "fabled", {
+    scope: "world", config: false, type: Object, default: {}, onChange: () => Hooks.callAll("augments.fabledChanged")
+  });
   reg("iconFolder", {
     name: "Custom augment icon folder",
     hint: "Optional folder in your user data (e.g. assets/augments). The importer's auto-icon picker checks your own art here before Foundry's built-in icons.",
@@ -320,7 +333,7 @@ function normalizeKey(key) {
 
 /** Can this socket hold this augment? Extra sockets only take their rarity or lower. */
 export function slotAccepts(slot, item) {
-  if (!slot || slot.overflow) return false;
+  if (!slot || slot.overflow || isFabled(item)) return false;
   if (!slot.maxRarity) return true;
   return rarityRank(getRarity(item)) <= rarityRank(slot.maxRarity);
 }
@@ -608,6 +621,8 @@ export async function syncSocketState(item, socketed) {
 /** Plain-text effect for display and automation: the importer's stored effect, or a best guess from the description. */
 export function getEffectText(item) {
   const stored = item?.flags?.[MODULE_ID]?.effect;
+  // A Fabled's description also holds its Activation and Components, so its stored text is the one to use.
+  if (stored && isFabled(item)) return String(stored);
   const fromDesc = item?.system?.description?.value ? effectFromDescription(item.system.description.value) : null;
   // A description edited by hand wins over the text saved at import.
   if (stored) return fromDesc && effectKey(fromDesc) !== effectKey(stored) ? fromDesc : String(stored);
@@ -644,6 +659,7 @@ export async function equipAugment(actor, slotKey, item) {
     const layout = getSlotLayout(actor);
     const target = layout.find(s => s.key === key);
     if (!target || target.overflow) return warn(isCreature(actor) ? "That socket isn't open. Add a socket first." : "That socket isn't open at this level.");
+    if (isFabled(item)) return warn(`${item.name} is a Fabled augment. It goes in the party's Fabled socket.`);
     if (!slotAccepts(target, item)) {
       return warn(`That socket only holds ${slotCapLabel(target)} augments.`);
     }

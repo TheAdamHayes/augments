@@ -2,11 +2,13 @@ import {
   MODULE_ID, RARITIES, canEdit, isLocked, getTotalSlotCount, getSlotLayout, collectAugments,
   getRarity, rarityColor, isSocketGrant, slotCapLabel, removeSocketGrant,
   getEffectText, stripBanner, boldMarkdown, equipAugment, unequipAugment, setLocked, addAugmentFromItem, isAugment,
-  equippedBy, isCreature, supportsAugments, creatureSockets, setCreatureSockets, MAX_CREATURE_SOCKETS,
+  equippedBy, isFabled, isCreature, supportsAugments, creatureSockets, setCreatureSockets, MAX_CREATURE_SOCKETS,
   escapeHTML as esc
 } from "./core.js";
 import { showAugmentMenu } from "./swap.js";
 import { getStack, setStackValue } from "./stacks.js";
+import { fabledState, canUseSocket, members } from "./fabled.js";
+import { bindFabledTab, slotFabled, setTabOpener } from "./fabled-ui.js";
 
 export const TAB_ID = "augments";
 
@@ -90,6 +92,15 @@ function hideAugmentRows(root, actor) {
 /** Sheets with the Augments tab open. dnd5e forgets unknown tabs when a sheet re-renders. */
 const openOnAugments = new WeakSet();
 
+/** Open a character's sheet on its Augments tab. */
+setTabOpener(async actor => {
+  const app = actor.sheet;
+  if (!app) return;
+  openOnAugments.add(app);
+  if (isAppV2(app)) await app.render({ force: true }); else await app.render(true);
+  app.bringToFront?.() ?? app.bringToTop?.();
+});
+
 /** Search text and rarity filter per actor, kept across re-renders. */
 const filters = new Map();
 
@@ -158,7 +169,10 @@ export function injectAugmentTab(app, html) {
 
   activateListeners(section, actor);
   if (isCreature(actor)) renderCreatureList(section, actor);
-  else applyFilter(section, actor);
+  else {
+    applyFilter(section, actor);
+    bindFabledTab(section, actor);
+  }
   setupScrolling(section);
 }
 
@@ -303,7 +317,9 @@ function rowHTML(entry, actor, editable) {
   const rarity = getRarity(item);
   const info = RARITIES[rarity];
   const mine = equipper === actor;
-  const draggable = editable && (!equipper || mine);
+  const fabled = isFabled(item);
+  const shared = fabled && fabledState()?.uuid === item.uuid;
+  const draggable = fabled ? !shared && canUseSocket() && (game.user.isGM || !members().length) : editable && (!equipper || mine);
   const physical = getPhysicalText(item);
   const effect = getEffectText(item);
 
@@ -327,6 +343,7 @@ function rowHTML(entry, actor, editable) {
         <div class="augment-row-title">
           <span class="augment-row-name">${esc(item.name)}</span>
           ${info ? `<span class="augment-rarity-pill">${info.label}</span>` : ""}
+          ${shared ? `<span class="augment-here-pill">In the Fabled socket</span>` : ""}
           ${entry.here && !equipper ? `<span class="augment-here-pill" data-tooltip="Carried by ${esc(actor.name)} but not in a socket">Stored here</span>` : ""}
         </div>
         ${physical && physical !== effect ? `<div class="augment-row-physical">${boldMarkdown(physical)}</div>` : ""}
@@ -353,7 +370,7 @@ const SOURCES = { all: "All augments", here: "On this creature", world: "Items s
 function creatureLibrary(actor) {
   const own = actor.items.filter(isAugment).map(item => ({ item, holder: actor, equipper: equippedBy(item), here: true }));
   // The whole library is the GM's: players looking at a creature only see what it carries.
-  const world = game.user.isGM ? (game.items?.contents ?? []).filter(isAugment).map(item => ({ item, holder: null, equipper: null, here: false })) : [];
+  const world = game.user.isGM ? (game.items?.contents ?? []).filter(i => isAugment(i) && !isFabled(i)).map(item => ({ item, holder: null, equipper: null, here: false })) : [];
   const rank = e => (e.equipper ? 0 : e.here ? 1 : 2);
   return [...own, ...world].sort((a, b) => (rank(a) - rank(b)) || a.item.name.localeCompare(b.item.name));
 }
@@ -512,7 +529,7 @@ function buildCreatureHTML(actor) {
   const layout = getSlotLayout(actor);
   const used = layout.filter(s => s.item).length;
   const state = filters.get(actor.uuid) ?? { q: "", rarity: "", source: "all", limit: pageSize(browserView()) };
-  const rarityOptions = Object.entries(RARITIES)
+  const rarityOptions = Object.entries(RARITIES).filter(([key]) => key !== "fabled") // not for monsters
     .map(([key, r]) => `<option value="${key}" ${state.rarity === key ? "selected" : ""}>${r.label}</option>`).join("");
   const sourceOptions = Object.entries(SOURCES)
     .map(([key, label]) => `<option value="${key}" ${(state.source ?? "all") === key ? "selected" : ""}>${label}</option>`).join("");
@@ -575,7 +592,7 @@ function buildHTML(actor) {
       <span class="augments-status-count">${used} / ${count} sockets</span>
       ${status.button}
     </div>
-    <div class="augments-board">${socketsHTML(actor, editable)}</div>
+    <div class="augments-board">${socketsHTML(actor, editable)}<div class="aug-fab-holder" hidden></div></div>
     <div class="augments-toolbar">
       <label class="augments-search">
         <i class="fas fa-search" inert></i>
@@ -594,6 +611,7 @@ function buildHTML(actor) {
       <ol class="augments-list">${rows}</ol>
       <p class="augments-no-match" hidden>No augments match your search.</p>
     </div>
+    <div class="aug-fab-panel"></div>
   </div>`;
 }
 
@@ -776,6 +794,21 @@ function activateListeners(section, actor) {
       if (ok) await removeSocketGrant(actor, grant.id);
     });
   }
+
+  // The party's shared Fabled socket: drop a Fabled augment on it (its contents are drawn by fabled-ui.js).
+  const shared = section.querySelector(".aug-fab-holder");
+  shared?.addEventListener("dragover", event => { event.preventDefault(); event.stopPropagation(); shared.classList.add("drag-over"); });
+  shared?.addEventListener("dragleave", event => { if (!shared.contains(event.relatedTarget)) shared.classList.remove("drag-over"); });
+  shared?.addEventListener("drop", async event => {
+    event.preventDefault();
+    event.stopPropagation();
+    shared.classList.remove("drag-over");
+    const data = readDragData(event);
+    const item = data?.uuid && ["Augment", "Item"].includes(data.type) ? await fromUuid(data.uuid) : null;
+    if (!item) return;
+    if (!isFabled(item)) return ui.notifications.warn(`${item.name} isn't a Fabled augment, so it goes in your own sockets.`);
+    await slotFabled(item);
+  });
 
   for (const slot of section.querySelectorAll(".augment-slot")) {
     slot.addEventListener("contextmenu", event => {

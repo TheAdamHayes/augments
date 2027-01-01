@@ -11,7 +11,7 @@ In Foundry: Add-on Modules > Install Module, then paste the manifest URL:
   Name, Rarity, Physical Description, Effect, Unlock Mechanism (tabs, pipes or wide spaces between columns).
   Each row becomes an Equipment (Trinket) with its rarity set, an icon picked for it, and uses, activities and effects built from the effect text.
 - **By hand:** tick the **Augment** property on an Equipment, Loot, Consumable, Weapon, Tool or Container item.
-- Each augment's sheet has a panel at the top of its Description tab to set its **rarity** (Simple, Average, Complex, Perfect, Special) and, for the GM, a **Build automation** button.
+- Each augment's sheet has a panel at the top of its Description tab to set its **rarity** (Simple, Average, Complex, Perfect, Special, Fabled) and, for the GM, a **Build automation** button.
 
 ## Playing
 - Sockets: first at level 2, then every 3 levels (2, 5, 8, 11, 14, 17, 20). Configurable in module settings.
@@ -30,6 +30,17 @@ NPC sheets get the Augments tab too, for the GM:
   Switch between **grid** (icons in inventory slots; hover one for its details) and **list** (names and effects) with the buttons by the filters.
 - Creature augments never lock, and only the GM can change them. Their passives and abilities work exactly like a player's.
 - Set them up on the NPC in the Actors sidebar and every token you place afterwards starts with them.
+
+## Fabled augments
+One shared socket for the whole party, unlocked at level 14 (module settings: **Fabled socket level**). Each player carries one of its Components.
+- **Import:** paste the "# Name / Augment, Fabled / ## Components" layout into **Import augments**. The box underneath shows what each Component will count and what the power will do. Table rows with the rarity Fabled and Component work too.
+- **Change it, or add more Components:** right-click it > **Change augment**.
+- **Use it:** the GM drags it onto a character so it joins the party's pool. Any level 14+ player then drags it onto the **Fabled socket**, outside combat. Everyone is asked to choose a Component, which locks when combat starts.
+- **Quests:** counted automatically. Target the enemy before attacking, so hits and distances can be read. **−** and **+** fix a miscount, and things Foundry can't see (an intercepted hit, damage prevented) have their own button. Nobody progresses while they're down.
+- **Rewards** happen by themselves when a quest is finished.
+- **The power:** when every quest is done, click the Fabled icon in the augment bar. Once per combat for the party. The icon is split into one part per player and lights up as they finish.
+- The GM's card has **Undo damage and effects**. Raised cubes go after 1 minute, at 0 HP, or with the button offered when combat ends.
+- A GM has to be online: their browser does the counting.
 
 ## How augments work on a character
 Augments are Features. While one isn't socketed, its abilities are stored away and its effects are off, so

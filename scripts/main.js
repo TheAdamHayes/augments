@@ -18,6 +18,10 @@ import { runSelfTest, stopSelfTest, lastSelfTest, openSelfTest } from "./selftes
 import { exportReviews, getReview, isProtected } from "./review.js";
 import { allAugmentItems, updateAllAugments, openUpdateAll, convertToFeature, createSocketItems } from "./tools.js";
 import { registerChangeAugment, openChangeAugment } from "./edit-augment.js";
+import { registerFabledState, fabledView, fabledState } from "./fabled.js";
+import { registerFabledTracking } from "./fabled-track.js";
+import { registerFabledPower, releaseFlow, removeCubes } from "./fabled-power.js";
+import { registerFabledUI, openFabledScreen } from "./fabled-ui.js";
 
 /** Safe "did this update touch key?" (Foundry v14 throws if the change list is missing). */
 const hasChange = (changes, key) => !!changes && typeof changes === "object" && foundry.utils.hasProperty(changes, key);
@@ -27,6 +31,10 @@ Hooks.once("init", () => {
   registerProperty();
   registerTriggers();
   registerChangeAugment();
+  registerFabledState();
+  registerFabledTracking();
+  registerFabledPower();
+  registerFabledUI({ refreshHud: queueHudRefresh, refreshSheets: () => refreshSheetsSoon() });
   if (AugmentAudit) {
     game.settings.registerMenu(MODULE_ID, "audit", {
       name: "Augment audit",
@@ -51,7 +59,7 @@ Hooks.once("ready", () => {
     postToChat: postAugmentCard, applyEffectToActor, getStack, setStackValue,
     updateAll: updateAllAugments, openUpdateAll, convertToFeature, syncSocketState,
     createSocketItems, removeSocketGrant, getSlotLayout, refreshHud: queueHudRefresh,
-    getReview, isProtected, exportReviews, triggerReport, runSelfTest, stopSelfTest, lastSelfTest, openSelfTest, openChangeAugment,
+    getReview, isProtected, exportReviews, fabled: { view: fabledView, state: fabledState, open: openFabledScreen, release: releaseFlow, removeCubes }, triggerReport, runSelfTest, stopSelfTest, lastSelfTest, openSelfTest, openChangeAugment,
     openAudit: () => AugmentAudit && new AugmentAudit().render({ force: true }), getBench
   };
   game.modules.get(MODULE_ID).api = api;

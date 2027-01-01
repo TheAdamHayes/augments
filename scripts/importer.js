@@ -4,6 +4,8 @@ import {
 } from "./core.js";
 import { analyzeEffect, automationData, applyAutomation, planAutomation } from "./automation.js";
 import { isProtected, confirmProtected } from "./review.js";
+import { parseAugmentBlocks, groupFabledRows } from "./fabled-read.js";
+import { fabledFlags, fabledSystem, fabledUpdate, fabledSummaryHTML, appendComponent } from "./fabled-edit.js";
 import { DEFAULT_ICON, buildIconIndex, createIconPicker } from "./icons.js";
 
 /**
@@ -46,7 +48,7 @@ export function parseRows(text) {
     if (!cells.length || cells.every(c => /^:?-{2,}:?$/.test(c))) continue;
     if (/^(?:module|name|augment)s?$/i.test(stripMarkdown(cells[0])) && /rarity|tier/i.test(stripMarkdown(cells[1] ?? ""))) continue;
 
-    const rarityIndex = cells.findIndex((c, i) => i > 0 && i < 4 && normalizeRarity(stripMarkdown(c)));
+    const rarityIndex = cells.findIndex((c, i) => i > 0 && i < 4 && (normalizeRarity(stripMarkdown(c)) || /^component(?:\s*\(?(?:mark|general)\)?)?$/i.test(stripMarkdown(c))));
     if (!hasPipes && !hasTabs && rarityIndex < 1) continue; // plain text: only rows with a rarity
     let name, tier, physical, effect, unlock;
     if (rarityIndex > 0) {
@@ -71,6 +73,19 @@ export function parseRows(text) {
   return rows;
 }
 
+/**
+ * Everything in a paste: ordinary augments ("rows") and Fabled augments with their Components.
+ * Takes the "# Name / Augment, Rarity" layout, tables, or both together.
+ */
+export function readPaste(text) {
+  const blocks = parseAugmentBlocks(text);
+  const table = parseRows(blocks.rest);
+  const all = [...table, ...blocks.rows.map(r => ({ ...r, rarity: normalizeRarity(r.rarity), tierText: r.rarity, family: "" }))];
+  const { normal, fabled, orphans } = groupFabledRows(all);
+  const byName = new Map([...fabled, ...blocks.fabled].map(f => [nameKey(f.name), f]));
+  return { rows: normal, fabled: [...byName.values()], orphans, duplicates: table.duplicates };
+}
+
 function describe(row) {
   return describeAugmentHTML({ physical: row.physical, effect: row.effect, rarityLabel: RARITIES[row.rarity]?.label ?? row.tierText, unlock: row.unlock });
 }
@@ -86,8 +101,9 @@ export async function importAugments(text, {
   automate = true, rebuildExisting = false, autoIcons = true
 } = {}) {
   if (!game.user.isGM) return ui.notifications.warn("Only the GM can import augments.");
-  const rows = parseRows(text);
-  if (!rows.length) return ui.notifications.warn("No rows found. Paste rows with the augment name in the first column.");
+  const paste = readPaste(text);
+  const rows = paste.rows;
+  if (!rows.length && !paste.fabled.length) return ui.notifications.warn("No rows found. Paste rows with the augment name in the first column.");
 
   let folder = game.folders.find(f => f.type === "Item" && f.name === folderName);
   folder ??= await Folder.create({ name: folderName, type: "Item", color: "#4a2a2a" });
@@ -158,6 +174,22 @@ export async function importAugments(text, {
     }
   }
 
+  // Fabled augments: the power and its Components are one item, run from the party's shared socket.
+  let fabledNew = 0, fabledChanged = 0;
+  for (const f of paste.fabled) {
+    const key = nameKey(f.name);
+    const master = masters.get(key);
+    if (!master) {
+      toCreate.push({ _id: foundry.utils.randomID(), name: f.name, type: "feat", folder: folder.id, img: picker ? picker.pick({ ...f, rarity: "fabled" }) : DEFAULT_ICON, system: fabledSystem(f), flags: { [MODULE_ID]: fabledFlags(f) } });
+      fabledNew++;
+    }
+    if (!updateExisting) continue;
+    for (const item of [...(master ? [master] : []), ...(copies.get(key) ?? [])]) {
+      await item.update({ name: f.name, ...fabledUpdate(f) }, { augmentsEditor: true });
+      fabledChanged++;
+    }
+  }
+
   if (toCreate.length) await Item.createDocuments(toCreate, { keepId: true, keepEmbeddedIds: true });
   let held = 0;
   if (toRebuild.length) {
@@ -168,20 +200,50 @@ export async function importAugments(text, {
     for (const item of toRebuild) if (!hold.has(item)) await applyAutomation(item, null, { quiet: true });
   }
 
-  const parts = [`created ${toCreate.length} (${automatedCount} automated)`, `updated ${updatedMasters} in "${folder.name}"`];
+  const parts = [`created ${toCreate.length - fabledNew} (${automatedCount} automated)`, `updated ${updatedMasters} in "${folder.name}"`];
   if (updatedCopies) parts.push(`updated ${updatedCopies} carried by characters`);
   if (toRebuild.length) parts.push(`rebuilt automation on ${toRebuild.length - held}`);
   if (held) parts.push(`left ${held} hand-checked augments' automation alone`);
-  if (rows.duplicates) parts.push(`${rows.duplicates} repeated names skipped (kept the last copy)`);
+  if (fabledNew || fabledChanged) parts.push(`${[fabledNew ? `created ${fabledNew}` : "", fabledChanged ? `updated ${fabledChanged}` : ""].filter(Boolean).join(" and ")} Fabled (${paste.fabled.reduce((n, f) => n + f.components.length, 0)} Components)`);
+  if (paste.orphans.length) parts.push(`skipped ${paste.orphans.length} Components with no Fabled augment (${paste.orphans.join(", ")})`);
+  if (paste.duplicates) parts.push(`${paste.duplicates} repeated names skipped (kept the last copy)`);
   ui.notifications.info(`Augments: ${parts.join(", ")}.`);
+}
+
+/** Under the paste box: what was found, and for a Fabled what each Component will count. */
+function bindPreview(root) {
+  const box = root?.querySelector?.('[name="table"]'), out = root?.querySelector?.(".aug-imp-preview");
+  if (!box || !out) return;
+  let timer = null;
+  const draw = () => {
+    const { rows, fabled, orphans } = readPaste(box.value);
+    out.hidden = !rows.length && !fabled.length;
+    const n = rows.length;
+    out.innerHTML = `<p><b>Found:</b> ${[n ? `${n} augment${n === 1 ? "" : "s"}` : "", fabled.length ? `${fabled.length} Fabled` : ""].filter(Boolean).join(" and ")}${orphans.length ? `. Components without a Fabled: ${orphans.map(esc).join(", ")}` : ""}
+      ${fabled.length ? '<button type="button" class="aug-imp-add"><i class="fas fa-plus" inert></i> Add a Component</button>' : ""}</p>${fabled.map(fabledSummaryHTML).join("")}`;
+    out.querySelector(".aug-imp-add")?.addEventListener("click", event => {
+      event.preventDefault();
+      const next = appendComponent(box.value);
+      if (!next) return ui.notifications.info("Import it first, then use Change augment to add Components.");
+      const at = box.value.trimEnd().length;
+      box.value = next;
+      draw();
+      box.focus();
+      box.setSelectionRange(next.indexOf("New Component", at), next.indexOf("New Component", at) + 13);
+      box.scrollTop = box.scrollHeight;
+    });
+  };
+  box.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(draw, 200); });
 }
 
 export async function openImporter() {
   if (!game.user.isGM) return ui.notifications.warn("Only the GM can import augments.");
   const content = `
     <p>Paste rows from your augment table: Name, Rarity, Physical Description, Effect, Unlock Mechanism.
-    Tabs, pipes or wide spaces between columns all work, and a header row is skipped.</p>
+    Tabs, pipes or wide spaces between columns all work, and a header row is skipped.
+    The “# Name / Augment, Rarity” layout works too, including Fabled augments with their Components.</p>
     <textarea name="table" rows="14" style="width:100%;font-family:monospace;font-size:12px"></textarea>
+    <div class="aug-imp-preview" hidden></div>
     <div class="form-group"><label>Folder</label><input type="text" name="folder" value="Augments"></div>
     <div class="form-group"><label>Item type</label>
       <select name="itemType">
@@ -208,6 +270,7 @@ export async function openImporter() {
       position: { width: 680 },
       content,
       rejectClose: false,
+      render: (event, dialog) => bindPreview(dialog?.element ?? dialog ?? event?.target?.element),
       ok: { label: "Import", icon: "fas fa-file-import", callback: (event, button) => read(n => button.form.elements[n]) }
     });
   } else {

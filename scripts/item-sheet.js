@@ -1,7 +1,9 @@
-import { MODULE_ID, RARITIES, isAugment, getRarity, rarityColor, escapeHTML as esc } from "./core.js";
+import { MODULE_ID, RARITIES, isAugment, isFabled, getRarity, rarityColor, escapeHTML as esc } from "./core.js";
 import { applyAutomation } from "./automation.js";
 import { openChangeAugment } from "./edit-augment.js";
 import { getRoot, confirmDialog } from "./ui.js";
+import { fabledDef } from "./fabled.js";
+import { fabledSummaryHTML } from "./fabled-edit.js";
 
 /** Adds an "Augment" panel (rarity + automation) to the top of an augment's item sheet. */
 export function injectItemSheet(app, html) {
@@ -19,7 +21,7 @@ export function injectItemSheet(app, html) {
   const editable = item.isOwner;
   const rarity = getRarity(item);
   const auto = item.flags?.[MODULE_ID]?.auto;
-  const canAutomate = game.user.isGM && item.system?.activities !== undefined;
+  const canAutomate = !isFabled(item) && game.user.isGM && item.system?.activities !== undefined;
 
   const options = [`<option value="">None</option>`]
     .concat(Object.entries(RARITIES).map(([key, r]) => `<option value="${key}" ${key === rarity ? "selected" : ""}>${r.label}</option>`))
@@ -37,6 +39,7 @@ export function injectItemSheet(app, html) {
       ${canAutomate ? `<button type="button" class="augment-automate"><i class="fas fa-wand-magic-sparkles"></i> Build automation</button>` : ""}
       ${editable ? `<button type="button" class="augment-change"><i class="fas fa-pen-to-square"></i> Change augment</button>` : ""}
     </div>
+    ${isFabled(item) ? `<details class="augment-auto-summary"><summary>What the module runs by itself</summary>${fabledSummaryHTML(fabledDef(item))}</details>` : ""}
     ${auto?.summary?.length ? `<p class="augment-auto-summary"><strong>Automated:</strong> ${auto.summary.map(esc).join("; ")}</p>` : ""}`;
   target.prepend(panel);
 
